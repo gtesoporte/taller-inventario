@@ -40,6 +40,49 @@ export const addParte = async (data) => {
 
 // Revisión de refacciones: 'pendiente' (default, también para las que no tienen el campo) | 'revisada'.
 // No toca actualizadoEn/actualizadoPor: revisar una pieza no es editar su ficha.
+//
+// Revisión por pieza: revisionPiezas = [{ revisada, revisadaPor, revisadaEn }], una entrada por pieza
+// en existencia. estadoRevision sigue siendo el resumen ('revisada' solo si TODAS lo están), así
+// listas, filtros y estadísticas funcionan igual. Las partes sin el arreglo heredan su estado global.
+const PIEZA_PENDIENTE = { revisada: false, revisadaPor: null, revisadaEn: null };
+
+const existenciaDe = (d) => d?.existencia ?? d?.existenciaActual ?? 0;
+
+export const normalizarPiezas = (parte, existencia) => {
+  const n = Math.max(0, Number(existencia ?? existenciaDe(parte)) || 0);
+  const base = Array.isArray(parte?.revisionPiezas) ? parte.revisionPiezas : null;
+  const heredada = parte?.estadoRevision === 'revisada'
+    ? { revisada: true, revisadaPor: parte.revisadaPor ?? null, revisadaEn: parte.revisadaEn ?? null }
+    : PIEZA_PENDIENTE;
+  return Array.from({ length: n }, (_, i) => (base ? (base[i] ?? PIEZA_PENDIENTE) : heredada));
+};
+
+// Campos de resumen a partir del arreglo de piezas.
+const resumenPiezas = (piezas, perfil) => {
+  const todas = piezas.length > 0 && piezas.every(p => p.revisada);
+  return todas
+    ? {
+        revisionPiezas: piezas,
+        estadoRevision: 'revisada',
+        revisadaPor: perfil?.nombre || perfil?.email || 'Sistema',
+        revisadaEn: new Date().toISOString(),
+      }
+    : { revisionPiezas: piezas, estadoRevision: 'pendiente', revisadaPor: null, revisadaEn: null };
+};
+
+// Ajusta revisionPiezas cuando cambia la existencia (entrada, salida o edición).
+// Las piezas que salen se quitan del final; las que entran llegan pendientes.
+const ajusteRevisionPorExistencia = (d, nuevaExistencia) => {
+  if (!Array.isArray(d.revisionPiezas)) return {};
+  const piezas = normalizarPiezas(d, nuevaExistencia);
+  if (piezas.length === 0) return { revisionPiezas: [] };
+  const todas = piezas.every(p => p.revisada);
+  if (todas === (d.estadoRevision === 'revisada')) return { revisionPiezas: piezas };
+  return todas
+    ? { revisionPiezas: piezas, estadoRevision: 'revisada' }
+    : { revisionPiezas: piezas, estadoRevision: 'pendiente', revisadaPor: null, revisadaEn: null };
+};
+
 export const marcarRevisionParte = async (id, revisada, perfil) => {
   const cambios = revisada
     ? {
@@ -48,12 +91,39 @@ export const marcarRevisionParte = async (id, revisada, perfil) => {
         revisadaEn: new Date().toISOString(),
       }
     : { estadoRevision: 'pendiente', revisadaPor: null, revisadaEn: null };
+  // Si ya lleva revisión por pieza, marcar todas igual para que no se contradigan.
+  const snap = await getDoc(doc(db, 'partes', id));
+  if (snap.exists() && Array.isArray(snap.data().revisionPiezas)) {
+    const pieza = revisada
+      ? { revisada: true, revisadaPor: cambios.revisadaPor, revisadaEn: cambios.revisadaEn }
+      : PIEZA_PENDIENTE;
+    cambios.revisionPiezas = normalizarPiezas(snap.data()).map(() => pieza);
+  }
+  await updateDoc(doc(db, 'partes', id), cambios);
+  return cambios;
+};
+
+// Marca una sola pieza (índice 0..existencia-1) como revisada o pendiente.
+export const marcarRevisionPiezaParte = async (id, indice, revisada, perfil) => {
+  const snap = await getDoc(doc(db, 'partes', id));
+  if (!snap.exists()) throw new Error('Parte no encontrada');
+  const piezas = normalizarPiezas(snap.data());
+  if (indice < 0 || indice >= piezas.length) throw new Error('Pieza fuera de rango');
+  piezas[indice] = revisada
+    ? { revisada: true, revisadaPor: perfil?.nombre || perfil?.email || 'Sistema', revisadaEn: new Date().toISOString() }
+    : PIEZA_PENDIENTE;
+  const cambios = resumenPiezas(piezas, perfil);
   await updateDoc(doc(db, 'partes', id), cambios);
   return cambios;
 };
 
 export const updateParte = async (id, data) => {
-  return updateDoc(doc(db, 'partes', id), { ...data, actualizadoEn: new Date().toISOString() });
+  let ajuste = {};
+  if (data.existencia !== undefined) {
+    const snap = await getDoc(doc(db, 'partes', id));
+    if (snap.exists()) ajuste = ajusteRevisionPorExistencia(snap.data(), data.existencia);
+  }
+  return updateDoc(doc(db, 'partes', id), { ...data, ...ajuste, actualizadoEn: new Date().toISOString() });
 };
 
 export const deleteParte = async (id) => {
@@ -117,6 +187,7 @@ export const registrarMovimiento = async (parteId, tipo, cantidad, nota, perfil)
 
   await updateDoc(doc(db, 'partes', parteId), {
     existencia: nuevaExistencia,
+    ...ajusteRevisionPorExistencia(d, nuevaExistencia),
     actualizadoEn: new Date().toISOString(),
     ...(perfil ? { actualizadoPor: { nombre: perfil.nombre, email: perfil.email, uid: perfil.id } } : {}),
   });

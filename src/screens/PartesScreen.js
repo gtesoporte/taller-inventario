@@ -6,11 +6,20 @@ import {
 import { Menu, Wrench, Camera, MapPin, Mic, Package, ClipboardCheck, AlertTriangle, CheckCircle2, Hourglass, SlidersHorizontal, ChevronDown, ChevronUp } from 'lucide-react-native';
 import Text from '../components/UpperText';
 import SearchInput from '../components/SearchInput';
-import { suscribirPartes, suscribirFabricantes, getUbicaciones } from '../config/firestore';
+import { suscribirPartes, suscribirFabricantes, getUbicaciones, normalizarPiezas } from '../config/firestore';
 import { useAuth } from '../context/AuthContext';
 import { esAdmin } from '../utils/permisos';
 import DrawerMenu from '../components/DrawerMenu';
 import Dropdown from '../components/Dropdown';
+
+// "2/3 revisadas" cuando una refacción de varias piezas está revisada a medias; null si no aplica.
+function progresoPiezas(parte) {
+  if (!Array.isArray(parte.revisionPiezas)) return null;
+  const piezas = normalizarPiezas(parte);
+  if (piezas.length < 2) return null;
+  const n = piezas.filter(p => p.revisada).length;
+  return n > 0 ? `${n}/${piezas.length} revisadas` : null;
+}
 
 export default function PartesScreen({ navigation }) {
   const { perfil } = useAuth();
@@ -221,7 +230,7 @@ export default function PartesScreen({ navigation }) {
                     }
                     {parte.estadoRevision === 'revisada'
                       ? <View style={[styles.revBadge, styles.revBadgeOk, styles.revBadgeRow]}><CheckCircle2 size={11} color="#2E7D32" /><Text style={[styles.revBadgeText, { color: '#2E7D32' }]}>Revisada</Text></View>
-                      : <View style={[styles.revBadge, styles.revBadgePend, styles.revBadgeRow]}><Hourglass size={11} color="#E65100" /><Text style={[styles.revBadgeText, { color: '#E65100' }]}>Pendiente</Text></View>
+                      : <View style={[styles.revBadge, styles.revBadgePend, styles.revBadgeRow]}><Hourglass size={11} color="#E65100" /><Text style={[styles.revBadgeText, { color: '#E65100' }]}>{progresoPiezas(parte) || 'Pendiente'}</Text></View>
                     }
                   </View>
                 </View>

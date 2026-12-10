@@ -10,7 +10,10 @@ import {
 import Text from '../components/UpperText';
 import TextInput from '../components/UpperTextInput';
 import ImagenViewer from '../components/ImagenViewer';
-import { getParte, deleteParte, registrarMovimiento, marcarRevisionParte } from '../config/firestore';
+import {
+  getParte, deleteParte, registrarMovimiento, marcarRevisionParte,
+  marcarRevisionPiezaParte, normalizarPiezas,
+} from '../config/firestore';
 import { useAuth } from '../context/AuthContext';
 import { esAdmin } from '../utils/permisos';
 
@@ -69,6 +72,7 @@ export default function DetalleParteScreen({ route, navigation }) {
 
   // Revisión
   const [guardandoRev, setGuardandoRev] = useState(false);
+  const [guardandoPieza, setGuardandoPieza] = useState(null); // índice de la pieza que se guarda
 
   useEffect(() => {
     if (!id) { setErrorMsg('No se recibió el ID de la refacción.'); setLoading(false); return; }
@@ -91,6 +95,8 @@ export default function DetalleParteScreen({ route, navigation }) {
       const nuevaExistencia = await registrarMovimiento(id, movOp, cant, movNota, perfil);
       setExistenciaLocal(nuevaExistencia);
       setMovOp(null);
+      // La revisión por pieza se ajusta con la existencia: recargar la ficha.
+      getParte(id).then(p => { if (p) setParte(p); }).catch(() => {});
     } catch {}
     setGuardandoMov(false);
   };
@@ -102,6 +108,15 @@ export default function DetalleParteScreen({ route, navigation }) {
       setParte(prev => ({ ...prev, ...cambios }));
     } catch {}
     setGuardandoRev(false);
+  };
+
+  const cambiarRevisionPieza = async (indice, revisada) => {
+    setGuardandoPieza(indice);
+    try {
+      const cambios = await marcarRevisionPiezaParte(id, indice, revisada, perfil);
+      setParte(prev => ({ ...prev, ...cambios }));
+    } catch {}
+    setGuardandoPieza(null);
   };
 
   const handleEliminar = async () => {
@@ -144,6 +159,10 @@ export default function DetalleParteScreen({ route, navigation }) {
   const esSalidaActiva = movOp === 'salida';
   const puedeEditar = esAdmin(perfil);
   const revisada = parte.estadoRevision === 'revisada';
+  const porPieza = existencia > 1;
+  const piezas = porPieza ? normalizarPiezas(parte, existencia) : [];
+  const nRevisadas = piezas.filter(p => p.revisada).length;
+  const todasRevisadas = porPieza && nRevisadas === piezas.length;
 
   return (
     <KeyboardAvoidingView style={styles.container} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
@@ -274,6 +293,54 @@ export default function DetalleParteScreen({ route, navigation }) {
           <Search size={13} color="#555" />
           <Text style={styles.seccion}>REVISIÓN</Text>
         </View>
+        {porPieza ? (
+          <View style={[styles.revPiezasBox, todasRevisadas ? styles.revBoxOk : styles.revBoxPend]}>
+            <View style={styles.revPiezasHeader}>
+              <View style={[styles.revEstadoRow, { flex: 1 }]}>
+                {todasRevisadas ? <CheckCircle2 size={15} color="#2E7D32" /> : <Hourglass size={15} color="#E65100" />}
+                <Text style={[styles.revEstado, { color: todasRevisadas ? '#2E7D32' : '#E65100' }]}>
+                  {nRevisadas} de {piezas.length} revisadas
+                </Text>
+              </View>
+              <TouchableOpacity
+                style={[styles.revBtn, todasRevisadas ? styles.revBtnPend : styles.revBtnOk]}
+                onPress={() => cambiarRevision(!todasRevisadas)}
+                disabled={guardandoRev || guardandoPieza !== null}
+              >
+                {guardandoRev
+                  ? <ActivityIndicator color="#fff" size="small" />
+                  : <Text style={styles.revBtnText}>{todasRevisadas ? 'Todas pendientes' : 'Marcar todas'}</Text>
+                }
+              </TouchableOpacity>
+            </View>
+            {piezas.map((p, i) => (
+              <View key={i} style={styles.piezaRow}>
+                <View style={{ flex: 1 }}>
+                  <View style={styles.revEstadoRow}>
+                    {p.revisada ? <CheckCircle2 size={14} color="#2E7D32" /> : <Hourglass size={14} color="#E65100" />}
+                    <Text style={styles.piezaNombre}>Pieza {i + 1}</Text>
+                    <Text style={[styles.piezaEstado, { color: p.revisada ? '#2E7D32' : '#E65100' }]}>
+                      {p.revisada ? 'Revisada' : 'Pendiente'}
+                    </Text>
+                  </View>
+                  {p.revisada && p.revisadaPor ? (
+                    <Text style={styles.revSub}>{extractNombre(p.revisadaPor)} · {formatFecha(p.revisadaEn)}</Text>
+                  ) : null}
+                </View>
+                <TouchableOpacity
+                  style={[styles.piezaBtn, p.revisada ? styles.revBtnPend : styles.revBtnOk]}
+                  onPress={() => cambiarRevisionPieza(i, !p.revisada)}
+                  disabled={guardandoRev || guardandoPieza !== null}
+                >
+                  {guardandoPieza === i
+                    ? <ActivityIndicator color="#fff" size="small" />
+                    : <Text style={styles.revBtnText}>{p.revisada ? 'Pendiente' : 'Revisada'}</Text>
+                  }
+                </TouchableOpacity>
+              </View>
+            ))}
+          </View>
+        ) : (
         <View style={[styles.revBox, revisada ? styles.revBoxOk : styles.revBoxPend]}>
           <View style={{ flex: 1 }}>
             <View style={styles.revEstadoRow}>
@@ -297,6 +364,7 @@ export default function DetalleParteScreen({ route, navigation }) {
             }
           </TouchableOpacity>
         </View>
+        )}
 
         <View style={styles.seccionRow}>
           <MapPin size={13} color="#555" />
@@ -384,6 +452,12 @@ const styles = StyleSheet.create({
   revBtnOk: { backgroundColor: '#2E7D32' },
   revBtnPend: { backgroundColor: '#E65100' },
   revBtnText: { color: '#fff', fontWeight: '700', fontSize: 12 },
+  revPiezasBox: { borderRadius: 12, padding: 14, borderWidth: 1, gap: 10 },
+  revPiezasHeader: { flexDirection: 'row', alignItems: 'center', gap: 12 },
+  piezaRow: { flexDirection: 'row', alignItems: 'center', gap: 10, backgroundColor: '#fff', borderRadius: 10, paddingHorizontal: 12, paddingVertical: 10 },
+  piezaNombre: { fontSize: 14, fontWeight: '800', color: '#1a1a2e' },
+  piezaEstado: { fontSize: 12, fontWeight: '700' },
+  piezaBtn: { borderRadius: 10, paddingHorizontal: 12, paddingVertical: 8, minWidth: 90, alignItems: 'center' },
   // Contenido
   seccionRow: { flexDirection: 'row', alignItems: 'center', gap: 6, marginBottom: 10, marginTop: 18 },
   seccion: { fontSize: 12, fontWeight: '800', color: '#555', letterSpacing: 0.5 },
