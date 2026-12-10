@@ -123,11 +123,50 @@ export const updateParte = async (id, data) => {
     const snap = await getDoc(doc(db, 'partes', id));
     if (snap.exists()) ajuste = ajusteRevisionPorExistencia(snap.data(), data.existencia);
   }
-  return updateDoc(doc(db, 'partes', id), { ...data, ...ajuste, actualizadoEn: new Date().toISOString() });
+  await updateDoc(doc(db, 'partes', id), { ...data, ...ajuste, actualizadoEn: new Date().toISOString() });
+  if (data.existencia !== undefined) await limpiarPiezasSobrantes(id, data.existencia);
 };
 
 export const deleteParte = async (id) => {
+  await limpiarPiezasSobrantes(id, 0);
   return deleteDoc(doc(db, 'partes', id));
+};
+
+// --- FOTO Y COMENTARIO POR PIEZA ---
+// Colección aparte 'piezasParte' (id `${parteId}_${indice}`), no dentro del documento de la parte:
+// las fotos van en base64 y meterlas en 'partes' haría pesada la lista (y podría pasar de 1 MB).
+const piezaDocId = (parteId, indice) => `${parteId}_${indice}`;
+
+export const getPiezasParte = async (parteId) => {
+  const snap = await getDocs(query(collection(db, 'piezasParte'), where('parteId', '==', parteId)));
+  const porIndice = {};
+  snap.docs.forEach(d => { const x = d.data(); porIndice[x.indice] = x; });
+  return porIndice;
+};
+
+export const guardarPiezaParte = async (parteId, indice, { foto, comentario }, perfil) => {
+  const datos = {
+    parteId,
+    indice,
+    foto: foto || null,
+    comentario: comentario?.trim() || null,
+    actualizadoPor: perfil?.nombre || perfil?.email || 'Sistema',
+    actualizadoEn: new Date().toISOString(),
+  };
+  await setDoc(doc(db, 'piezasParte', piezaDocId(parteId, indice)), datos);
+  return datos;
+};
+
+// Borra foto/comentario de las piezas que ya no existen (índice >= existencia).
+const limpiarPiezasSobrantes = async (parteId, existencia) => {
+  try {
+    const snap = await getDocs(query(collection(db, 'piezasParte'), where('parteId', '==', parteId)));
+    const sobran = snap.docs.filter(d => (d.data().indice ?? 0) >= existencia);
+    if (sobran.length === 0) return;
+    const batch = writeBatch(db);
+    sobran.forEach(d => batch.delete(d.ref));
+    await batch.commit();
+  } catch {}
 };
 
 export const suscribirPartes = (callback) => {
@@ -207,6 +246,7 @@ export const registrarMovimiento = async (parteId, tipo, cantidad, nota, perfil)
     creadoEn: new Date().toISOString(),
   });
 
+  if (nuevaExistencia < existenciaActual) await limpiarPiezasSobrantes(parteId, nuevaExistencia);
   return nuevaExistencia;
 };
 

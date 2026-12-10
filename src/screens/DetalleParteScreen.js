@@ -5,14 +5,15 @@ import {
 } from 'react-native';
 import {
   ArrowLeft, Pencil, Trash2, ArrowUp, ArrowDown, Camera, Search,
-  CheckCircle2, Hourglass, MapPin, Info,
+  CheckCircle2, Hourglass, MapPin, Info, ImagePlus, MessageSquare, X,
 } from 'lucide-react-native';
+import { seleccionarFoto } from '../utils/fotoHelper';
 import Text from '../components/UpperText';
 import TextInput from '../components/UpperTextInput';
 import ImagenViewer from '../components/ImagenViewer';
 import {
   getParte, deleteParte, registrarMovimiento, marcarRevisionParte,
-  marcarRevisionPiezaParte, normalizarPiezas,
+  marcarRevisionPiezaParte, normalizarPiezas, getPiezasParte, guardarPiezaParte,
 } from '../config/firestore';
 import { useAuth } from '../context/AuthContext';
 import { esAdmin } from '../utils/permisos';
@@ -74,12 +75,40 @@ export default function DetalleParteScreen({ route, navigation }) {
   const [guardandoRev, setGuardandoRev] = useState(false);
   const [guardandoPieza, setGuardandoPieza] = useState(null); // índice de la pieza que se guarda
 
+  // Foto y comentario por pieza: { [indice]: { foto, comentario, ... } }
+  const [infoPiezas, setInfoPiezas] = useState({});
+  const [editPieza, setEditPieza] = useState(null); // índice en edición
+  const [editFoto, setEditFoto] = useState('');
+  const [editComentario, setEditComentario] = useState('');
+  const [guardandoInfo, setGuardandoInfo] = useState(false);
+
+  const cargarInfoPiezas = () => {
+    getPiezasParte(id).then(setInfoPiezas).catch(() => {});
+  };
+
   useEffect(() => {
     if (!id) { setErrorMsg('No se recibió el ID de la refacción.'); setLoading(false); return; }
     getParte(id)
       .then(p => { setParte(p); setLoading(false); })
       .catch(e => { setErrorMsg(e?.message || 'Error al cargar la refacción.'); setLoading(false); });
+    cargarInfoPiezas();
   }, [id]);
+
+  const abrirEditPieza = (i) => {
+    setEditPieza(i);
+    setEditFoto(infoPiezas[i]?.foto || '');
+    setEditComentario(infoPiezas[i]?.comentario || '');
+  };
+
+  const guardarInfoPieza = async () => {
+    setGuardandoInfo(true);
+    try {
+      const datos = await guardarPiezaParte(id, editPieza, { foto: editFoto, comentario: editComentario }, perfil);
+      setInfoPiezas(prev => ({ ...prev, [editPieza]: datos }));
+      setEditPieza(null);
+    } catch {}
+    setGuardandoInfo(false);
+  };
 
   const abrirMovimiento = (op) => {
     setMovOp(op);
@@ -97,6 +126,8 @@ export default function DetalleParteScreen({ route, navigation }) {
       setMovOp(null);
       // La revisión por pieza se ajusta con la existencia: recargar la ficha.
       getParte(id).then(p => { if (p) setParte(p); }).catch(() => {});
+      cargarInfoPiezas();
+      setEditPieza(null);
     } catch {}
     setGuardandoMov(false);
   };
@@ -313,8 +344,17 @@ export default function DetalleParteScreen({ route, navigation }) {
                 }
               </TouchableOpacity>
             </View>
-            {piezas.map((p, i) => (
-              <View key={i} style={styles.piezaRow}>
+            {piezas.map((p, i) => {
+              const info = infoPiezas[i];
+              const editando = editPieza === i;
+              return (
+              <View key={i} style={styles.piezaCard}>
+              <View style={styles.piezaRow}>
+                {info?.foto ? (
+                  <ImagenViewer uri={info.foto}>
+                    <Image source={{ uri: info.foto }} style={styles.piezaThumb} resizeMode="cover" />
+                  </ImagenViewer>
+                ) : null}
                 <View style={{ flex: 1 }}>
                   <View style={styles.revEstadoRow}>
                     {p.revisada ? <CheckCircle2 size={14} color="#2E7D32" /> : <Hourglass size={14} color="#E65100" />}
@@ -337,8 +377,72 @@ export default function DetalleParteScreen({ route, navigation }) {
                     : <Text style={styles.revBtnText}>{p.revisada ? 'Pendiente' : 'Revisada'}</Text>
                   }
                 </TouchableOpacity>
+                <TouchableOpacity
+                  style={styles.piezaEditBtn}
+                  onPress={() => (editando ? setEditPieza(null) : abrirEditPieza(i))}
+                  disabled={guardandoInfo}
+                >
+                  {editando ? <X size={16} color="#555" /> : <Pencil size={15} color="#085686" />}
+                </TouchableOpacity>
               </View>
-            ))}
+
+              {info?.comentario && !editando ? (
+                <View style={styles.piezaComentarioRow}>
+                  <MessageSquare size={12} color="#888" />
+                  <Text style={styles.piezaComentario}>{info.comentario}</Text>
+                </View>
+              ) : null}
+
+              {editando ? (
+                <View style={styles.piezaEditPanel}>
+                  <Text style={styles.movCantidadLabel}>Imagen de referencia</Text>
+                  {editFoto ? (
+                    <View style={styles.piezaFotoEditRow}>
+                      <ImagenViewer uri={editFoto}>
+                        <Image source={{ uri: editFoto }} style={styles.piezaFotoPreview} resizeMode="cover" />
+                      </ImagenViewer>
+                      <TouchableOpacity style={styles.piezaQuitarFoto} onPress={() => setEditFoto('')}>
+                        <X size={13} color="#C62828" />
+                        <Text style={styles.piezaQuitarFotoText}>Quitar foto</Text>
+                      </TouchableOpacity>
+                    </View>
+                  ) : (
+                    <View style={styles.piezaFotoBtns}>
+                      <TouchableOpacity style={styles.piezaFotoBtn} onPress={() => seleccionarFoto(setEditFoto, 'camara')}>
+                        <Camera size={14} color="#085686" />
+                        <Text style={styles.piezaFotoBtnText}>Cámara</Text>
+                      </TouchableOpacity>
+                      <TouchableOpacity style={styles.piezaFotoBtn} onPress={() => seleccionarFoto(setEditFoto, 'galeria')}>
+                        <ImagePlus size={14} color="#085686" />
+                        <Text style={styles.piezaFotoBtnText}>Galería / PC</Text>
+                      </TouchableOpacity>
+                    </View>
+                  )}
+                  <Text style={[styles.movCantidadLabel, { marginTop: 10 }]}>Comentario</Text>
+                  <TextInput
+                    style={styles.piezaComentarioInput}
+                    value={editComentario}
+                    onChangeText={setEditComentario}
+                    placeholder="Ej: Tiene un golpe en la carcasa"
+                    placeholderTextColor="#bbb"
+                    multiline
+                  />
+                  <View style={[styles.movPanelBtns, { marginTop: 10 }]}>
+                    <TouchableOpacity style={styles.movCancelarBtn} onPress={() => setEditPieza(null)} disabled={guardandoInfo}>
+                      <Text style={styles.movCancelarText}>Cancelar</Text>
+                    </TouchableOpacity>
+                    <TouchableOpacity style={[styles.movConfirmarBtn, { backgroundColor: '#085686' }]} onPress={guardarInfoPieza} disabled={guardandoInfo}>
+                      {guardandoInfo
+                        ? <ActivityIndicator color="#fff" size="small" />
+                        : <Text style={styles.movConfirmarText}>Guardar</Text>
+                      }
+                    </TouchableOpacity>
+                  </View>
+                </View>
+              ) : null}
+              </View>
+              );
+            })}
           </View>
         ) : (
         <View style={[styles.revBox, revisada ? styles.revBoxOk : styles.revBoxPend]}>
@@ -454,7 +558,21 @@ const styles = StyleSheet.create({
   revBtnText: { color: '#fff', fontWeight: '700', fontSize: 12 },
   revPiezasBox: { borderRadius: 12, padding: 14, borderWidth: 1, gap: 10 },
   revPiezasHeader: { flexDirection: 'row', alignItems: 'center', gap: 12 },
-  piezaRow: { flexDirection: 'row', alignItems: 'center', gap: 10, backgroundColor: '#fff', borderRadius: 10, paddingHorizontal: 12, paddingVertical: 10 },
+  piezaCard: { backgroundColor: '#fff', borderRadius: 10, paddingHorizontal: 12, paddingVertical: 10, gap: 8 },
+  piezaRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  piezaThumb: { width: 44, height: 44, borderRadius: 8, backgroundColor: '#e0e0e0' },
+  piezaEditBtn: { padding: 6 },
+  piezaComentarioRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 6, backgroundColor: '#F5F7FA', borderRadius: 8, padding: 8 },
+  piezaComentario: { flex: 1, fontSize: 13, color: '#444' },
+  piezaEditPanel: { borderTopWidth: 1, borderTopColor: '#eee', paddingTop: 10 },
+  piezaFotoEditRow: { flexDirection: 'row', alignItems: 'center', gap: 12 },
+  piezaFotoPreview: { width: 90, height: 90, borderRadius: 10, backgroundColor: '#e0e0e0' },
+  piezaQuitarFoto: { flexDirection: 'row', alignItems: 'center', gap: 4, padding: 6 },
+  piezaQuitarFotoText: { color: '#C62828', fontWeight: '700', fontSize: 12 },
+  piezaFotoBtns: { flexDirection: 'row', gap: 8 },
+  piezaFotoBtn: { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, borderWidth: 1, borderColor: '#BBDEFB', backgroundColor: '#E3F2FD', borderRadius: 10, paddingVertical: 10 },
+  piezaFotoBtnText: { color: '#085686', fontWeight: '700', fontSize: 12 },
+  piezaComentarioInput: { backgroundColor: '#fff', borderRadius: 10, padding: 10, fontSize: 14, borderWidth: 1, borderColor: '#ddd', color: '#1a1a2e', minHeight: 60, textAlignVertical: 'top' },
   piezaNombre: { fontSize: 14, fontWeight: '800', color: '#1a1a2e' },
   piezaEstado: { fontSize: 12, fontWeight: '700' },
   piezaBtn: { borderRadius: 10, paddingHorizontal: 12, paddingVertical: 8, minWidth: 90, alignItems: 'center' },
